@@ -102,6 +102,74 @@ export async function buildLabelBank(t, file = path.join(config.modelsDir, "labe
   return banks;
 }
 
+const LOADERS = {
+  seg: (t) => t.pipeline("image-segmentation", SEG_MODEL, { dtype: DTYPES.seg }),
+  bgModel: (t) => t.AutoModel.from_pretrained(BG_MODEL, { dtype: DTYPES.bg }),
+  bgProc: (t) => t.AutoProcessor.from_pretrained(BG_MODEL),
+  proc: (t) => t.AutoProcessor.from_pretrained(CLIP_MODEL),
+  visModel: (t) => t.SiglipVisionModel.from_pretrained(CLIP_MODEL, { dtype: DTYPES.vision }),
+};
+
+const filesIn = (dir) =>
+  fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? filesIn(path.join(dir, d.name)) : [path.join(dir, d.name)])) : [];
+
+/**
+ * The model library writes downloads straight into place, so stopping or restarting the server mid-download leaves
+ * a truncated file that fails to load on every start. Removes the files the errors name and any unreadable JSON,
+ * so the next attempt downloads them again. Returns the removed paths.
+ */
+export function removeDamagedModelFiles(errors, modelsDir = config.modelsDir) {
+  const inside = (file) => {
+    const rel = path.relative(modelsDir, file);
+    return rel && !rel.startsWith("..") && !path.isAbsolute(rel);
+  };
+  const damaged = new Set();
+  for (const e of errors) {
+    const named = /Load model from (.+?) failed/.exec(e?.message || "")?.[1];
+    if (named && inside(named) && fs.existsSync(named)) damaged.add(named);
+  }
+  for (const model of [SEG_MODEL, BG_MODEL, CLIP_MODEL]) {
+    for (const file of filesIn(path.join(modelsDir, model))) {
+      if (fs.statSync(file).size === 0) damaged.add(file);
+      else if (file.endsWith(".json")) {
+        try {
+          JSON.parse(fs.readFileSync(file, "utf8"));
+        } catch {
+          damaged.add(file);
+        }
+      }
+    }
+  }
+  for (const file of damaged) fs.rmSync(file, { force: true });
+  return [...damaged];
+}
+
+let failedLoads = 0;
+// The library keeps its first failed model session for the rest of the process and rethrows it on every later load,
+// so after a failure it is imported again as a fresh instance.
+async function importTransformers() {
+  const t = await import(failedLoads ? `${import.meta.resolve("@huggingface/transformers")}?attempt=${failedLoads}` : "@huggingface/transformers");
+  t.env.cacheDir = config.modelsDir;
+  return t;
+}
+
+async function loadModels() {
+  for (let heals = 0; ; heals++) {
+    const t = await importTransformers();
+    const keys = Object.keys(LOADERS);
+    const results = await Promise.allSettled(keys.map((k) => LOADERS[k](t)));
+    const errors = results.filter((r) => r.status === "rejected").map((r) => r.reason);
+    if (!errors.length) return { t, ...Object.fromEntries(keys.map((k, i) => [k, results[i].value])) };
+    failedLoads++;
+    await Promise.allSettled(results.map((r) => r.value?.dispose?.()));
+    const removed = heals < 3 ? removeDamagedModelFiles(errors) : [];
+    if (!removed.length) throw errors[0];
+    console.warn(
+      `[vision] ${removed.length} model file(s) were damaged, most likely by a download that was cut short — downloading again: ${removed.map((f) => path.relative(config.modelsDir, f)).join(", ")}`,
+    );
+  }
+}
+
 /** Load (and on first run download, ~260 MB) the models. Safe to call repeatedly. */
 export function loadVision() {
   if (!config.visionModels) return Promise.resolve(null);
@@ -110,17 +178,9 @@ export function loadVision() {
   state.error = null;
   const started = Date.now();
   loading = (async () => {
-    const t = await import("@huggingface/transformers");
-    t.env.cacheDir = config.modelsDir;
     const cached = fs.existsSync(path.join(config.modelsDir, SEG_MODEL));
-    if (!cached) console.log("[vision] first run: downloading the open fashion models (~450 MB, once) into server/data/models …");
-    const [seg, bgModel, bgProc, proc, visModel] = await Promise.all([
-      t.pipeline("image-segmentation", SEG_MODEL, { dtype: DTYPES.seg }),
-      t.AutoModel.from_pretrained(BG_MODEL, { dtype: DTYPES.bg }),
-      t.AutoProcessor.from_pretrained(BG_MODEL),
-      t.AutoProcessor.from_pretrained(CLIP_MODEL),
-      t.SiglipVisionModel.from_pretrained(CLIP_MODEL, { dtype: DTYPES.vision }),
-    ]);
+    if (!cached) console.log("[vision] first run: downloading the open fashion models (~450 MB, once) into server/data/models — keep StyleSync running until it says the models are ready");
+    const { t, seg, bgModel, bgProc, proc, visModel } = await loadModels();
     const hash = bankHash();
     const banks = readBank(SHIPPED_BANK, hash) || readBank(path.join(config.modelsDir, "label-bank.json"), hash) || (await buildLabelBank(t));
     state.status = "ready";
