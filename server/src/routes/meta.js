@@ -25,7 +25,7 @@ router.get("/status", (_req, res) => {
       liveWeather: config.openWeatherKey ? "openweather" : "open-meteo",
       cloudinary: config.cloudinaryEnabled,
       vision: visionStatus().status,
-      emailCodes: emailDelivery() === "smtp",
+      emailCodes: config.emailVerification ? emailDelivery() === "smtp" : "off",
       googleSignIn: Boolean(config.googleClientId),
       androidApp: Boolean(apkPath()),
     },
