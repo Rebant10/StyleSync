@@ -1,0 +1,22 @@
+{
+  "name": "stylesync",
+  "version": "2.0.0",
+  "private": true,
+  "description": "StyleSync 2.0 — digital wardrobe, AI stylist, My Model try-on, grooming advisor, watches & perfumes",
+  "type": "module",
+  "scripts": {
+    "setup": "node scripts/check-node.mjs && npm install --include=dev && npm install --include=dev --prefix server && npm install --include=dev --prefix client",
+    "dev": "concurrently -k -n api,web -c cyan,magenta \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
+    "build": "npm run build --prefix client",
+    "start": "npm start --prefix server",
+    "test": "npm test --prefix server",
+    "android": "node scripts/build-android.mjs",
+    "reset-data": "node -e \"for (const d of ['server/data', 'server/uploads']) require('fs').rmSync(d, { recursive: true, force: true })\""
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  }
+}

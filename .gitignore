@@ -1,0 +1,25 @@
+node_modules/
+dist/
+dist-app/
+dev-dist/
+.env
+.env.*
+!.env.example
+
+# Local runtime data (JSON database, JWT secret, uploaded photos)
+server/data/
+server/uploads/
+
+# Android build output
+client/android/app/build/
+client/android/build/
+client/android/.gradle/
+client/android/local.properties
+
+# Workspace scratch
+/uploads/
+/agent-tools/
+/terminals/
+
+.DS_Store
+*.log

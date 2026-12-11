@@ -1,0 +1,573 @@
+STYLESYNC 2.0 - MOVING THE SERVER ONLINE (PRODUCTION GUIDE)
+==========================================================
+
+Prices and free limits were checked in November 2026. They change often, so open the provider's
+pricing page before you pay for anything. Rupee figures are approximate (about Rs 88 per US$1) and
+usually exclude 18% GST.
+
+Right now StyleSync runs on your laptop. Nothing in this file is required for that. This file is the
+plan for when you want StyleSync to work without the laptop: one https:// address that your users,
+the Android app and Google sign-in can use from anywhere, 24 hours a day.
+
+
+CONTENTS
+  1. The short answer
+  2. What the StyleSync server needs
+  3. Step zero: keep the laptop, but reach it from anywhere (free)
+  4. Free and student-credit hosting (and how long each stays free)
+  5. Paid hosting (and what it costs to run StyleSync)
+  6. Everything side by side
+  7. The other services: database, photos, email, Google sign-in, Gemini, domain, HTTPS
+  8. Recommended plans by budget
+  9. Step by step: any Linux VM or VPS (AWS, Azure, Oracle, Google, Indian VPS)
+ 10. Step by step: Render or Railway (no server to manage)
+ 11. Step by step: Google Cloud Run
+ 12. Production checklist (security, backups, privacy, Android release)
+ 13. Which options need code changes
+ 14. Money safety: cards, auto-debit and spending limits
+
+
+----------------------------------------------------------------------------------------------------
+1. THE SHORT ANSWER
+----------------------------------------------------------------------------------------------------
+
+* The AI clothing models (photo detection) need about 1.5-2 GB of RAM. Every 512 MB plan (Render
+  free or Starter, Railway free, Koyeb free, Heroku Basic) can only run StyleSync with
+  VISION_MODELS=off, which means basic colour detection and picking the clothing type yourself.
+
+* Easiest free option with no card, full features, for about six months:
+    - AWS Free plan: $100 credit (up to $200), 6 months, a 2 GB t4g.small or t3.small VM.
+    - Azure for Students: $100 credit valid 12 months; a 4 GB VM uses it up in about 4-5 months.
+
+* Free forever, best specs, but sign-up is hit-and-miss: Oracle Cloud Always Free (ARM VM with up
+  to 12 GB RAM). Needs card verification and often shows "out of capacity".
+
+* Cheapest paid long-term: an Indian 4 GB VPS for about Rs 420-600 per month + GST. It behaves
+  exactly like your laptop (the same files on disk), so no database or photo service is needed.
+
+* No server to manage: Render Standard ($25/month + disk) or Railway Hobby (about $12/month).
+  Railway blocks normal email sending on Hobby, so it needs a small code change to use an email API.
+
+* Not workable: Railway's $1/month free credit, Render free for sign-up codes (email is blocked
+  there), and Google Cloud Run kept "always on" (about $50/month).
+
+* Total for a small "real" launch on a VPS: about Rs 8,000-11,000 in the first year (server +
+  domain + the one-time Play Store fee), then about Rs 7,000-8,000 per year. Email, Google sign-in
+  and Gemini text stay free.
+
+
+----------------------------------------------------------------------------------------------------
+2. WHAT THE STYLESYNC SERVER NEEDS
+----------------------------------------------------------------------------------------------------
+
+Software      Node.js 22 LTS (20.19+ also works) and git. Linux, Windows or macOS all work.
+
+Memory        About 830 MB measured with the three AI models loaded. Plan for 2 GB (1.5 GB minimum).
+              With VISION_MODELS=off it fits in 512 MB.
+
+CPU           1-2 vCPUs. One photo takes a few seconds to analyse on 1 vCPU.
+
+Disk          About 1 GB for the app, about 450 MB for the AI models (downloaded once into
+              server/data/models), plus your photos. 20 GB is plenty for a small user base.
+
+Saved data    server/data   -> accounts, wardrobe, outfits (stylesync-db.json), the login secret,
+                               the AI models
+              server/uploads -> every uploaded photo and cut-out
+              These must survive restarts. Either the host keeps its disk (VM, VPS, a Render disk, a
+              Railway volume), or you use MongoDB Atlas (data) + Cloudinary (photos) instead.
+              You can move both folders with DATA_DIR=/some/path and UPLOADS_DIR=/some/path.
+
+Outbound      * Email: SMTP port 587 (Gmail, Brevo) - or an HTTPS email API where 587 is blocked
+network       * Google: accounts.google.com, oauth2.googleapis.com (sign-in), Gemini (optional)
+              * Open-Meteo (weather), images.unsplash.com (starter wardrobe pictures)
+              * huggingface.co (one-time model download)
+              * The browser itself loads MediaPipe from cdn.jsdelivr.net and storage.googleapis.com
+
+Address       A public https:// address. Without https, phones can't use the camera, "Install app"
+              isn't offered, Google sign-in won't work on phones, and logins are less safe.
+
+Uptime        Always on, or accept that the first visit after a sleep takes up to a minute.
+
+
+----------------------------------------------------------------------------------------------------
+3. STEP ZERO: KEEP THE LAPTOP, BUT REACH IT FROM ANYWHERE (FREE)
+----------------------------------------------------------------------------------------------------
+
+A tunnel gives your laptop a public https:// address without opening your router. The Android app
+and phones then work over mobile data, the camera works in every browser, and Google sign-in works
+if the address stays the same. The laptop still has to be on, awake and online.
+
+Tailscale Funnel - free forever for personal use (Personal plan)
+  * Stable address like https://my-laptop.your-tailnet.ts.net
+  * Run StyleSync with "npm run build" then "npm start" (so the whole app is on port 43118).
+  * Install Tailscale (tailscale.com/download), log in, then run:  tailscale funnel --bg 43118
+    The first time it opens a page asking you to allow Funnel.
+  * Bandwidth is limited (not configurable), fine for demos and small groups.
+  * Add the ts.net address to Google "Authorised JavaScript origins" (it is a normal public
+    https domain, so Google should accept it).
+  * In the Android app, enter the ts.net address on the server screen.
+
+Cloudflare Tunnel - free
+  * Quick Tunnel (no account): cloudflared tunnel --url http://localhost:43118
+    Gives a random https://....trycloudflare.com address that changes every time, so it is fine
+    for showing someone, but Google sign-in can't be set up on it. Max 200 requests in flight.
+  * Named Tunnel (free account + a domain added to Cloudflare): a permanent address like
+    https://stylesync.yourname.me. Use the free GitHub Student Pack domain (section 7).
+
+ngrok - free plan has one static ngrok-free.app address, but shows a warning page to browser
+  visitors and has monthly data limits. Tailscale or Cloudflare are better here.
+
+
+----------------------------------------------------------------------------------------------------
+4. FREE AND STUDENT-CREDIT HOSTING (AND HOW LONG EACH STAYS FREE)
+----------------------------------------------------------------------------------------------------
+
+AWS Free plan (new accounts since July 2025) ............................. FREE FOR 6 MONTHS
+  * $100 credit at sign-up + up to $100 more ($20 each for 5 small tutorials: launch an EC2
+    instance, create a budget, try Lambda, RDS and Bedrock).
+  * The new sign-up usually needs no card. Some accounts are asked for one for verification.
+  * You are never charged on the Free plan. The account closes after 6 months or when credit runs
+    out; you then have 90 days to upgrade to Paid to keep it.
+  * Free-plan machine types include t3.small (2 GB, Intel) and t4g.small (2 GB, ARM).
+    Mumbai (ap-south-1) cost against your credit:
+      t4g.small  $0.0112/h = about $8.20/month   + disk ~$2 + public IP $3.65 = about $14/month
+      t3.small   $0.0224/h = about $16.35/month  + disk ~$2 + public IP $3.65 = about $22/month
+    So $100 covers 6 months on t4g.small, or about 4.5 months on t3.small.
+    ARM is fine: Node, sharp and the AI model runtime all ship ARM builds. If an install ever
+    fails on ARM, use t3.small instead.
+  * Email: AWS blocks port 25 only, so Gmail on port 587 works.
+  * After 6 months on Paid: t4g.small about $14/month (Rs 1,230).
+
+Azure for Students ...................................... $100 FOR 12 MONTHS, NO CARD NEEDED
+  * Sign up with your college email at azure.microsoft.com/free/students.
+  * Also includes 12 months of free services, e.g. 750 hours/month of a 1 GB B1s VM and two
+    64 GB disks. 1 GB only runs StyleSync with VISION_MODELS=off.
+  * Use the credit on a 4 GB VM. Central India prices (other regions can cost more):
+      B2pls_v2 (ARM, 2 vCPU, 4 GB)    $16.35/month
+      B2als_v2 (AMD, 2 vCPU, 4 GB)    $17.96/month
+      B1ms     (1 vCPU, 2 GB)         $16.35/month
+      + static public IP about $3.65/month, disk free with the free-services allowance
+    So expect about $20-25/month, and the $100 lasts about 4-5 months. "Stop" the VM (deallocate)
+    when nobody needs it and the compute part stops billing.
+  * When the credit runs out the subscription is simply disabled. You are never charged.
+  * Student subscriptions only allow about 5 regions (they vary by person) and a limited set of
+    VM sizes. Check Azure Policy -> Assignments -> "Allowed resource deployment regions" first.
+  * Email: port 25 is blocked, 587 works.
+
+Google Cloud free trial ................................................. $300 FOR 90 DAYS
+  * Needs a card (Indian cards go through an e-mandate; some payment methods need a Rs 500-1,000
+    prepayment that becomes credit).
+  * The trial never charges you unless you click "Activate full account" yourself. When it ends,
+    resources stop and are deleted after a 30-day grace period.
+  * $300 easily runs a 4 GB e2-medium VM for the whole 90 days.
+  * After upgrading: one e2-micro VM (1 GB, US regions only) is free forever - only enough with
+    VISION_MODELS=off. A 2 GB e2-small costs about $13-15/month.
+  * Cloud Run (see section 11) also has a monthly free allowance that renews every month.
+
+Oracle Cloud Always Free ......................................... FREE FOREVER (IF YOU GET IN)
+  * Since June 2026, free-tier accounts get ARM VMs with a total of 2 OCPU and 12 GB RAM (Pay As
+    You Go accounts keep 4 OCPU / 24 GB free), plus 200 GB disk and 10 TB/month of traffic.
+  * The best free specs anywhere - StyleSync with all models runs comfortably.
+  * Catches: card verification (some Indian cards are rejected), "Out of host capacity" errors
+    in popular regions (keep retrying or try another region), and idle free VMs can be reclaimed.
+    Upgrading to Pay As You Go stops reclaiming and still costs Rs 0 inside the free limits.
+  * Ubuntu images on Oracle also have a firewall inside the VM - you must allow ports 80/443
+    there as well as in the "Security List" (see section 9).
+
+Render free .................................................. FREE FOREVER, BUT TOO SMALL
+  * 512 MB RAM -> VISION_MODELS=off. Sleeps after 15 minutes (the first visit then takes up to a
+    minute), 750 hours/month.
+  * No disk on free -> data and photos are wiped on every restart unless you use MongoDB Atlas +
+    Cloudinary.
+  * Since September 2025 free instances can't send email (ports 25/465/587 blocked), so sign-up
+    codes only work with an email API (code change) or with EMAIL_VERIFICATION=off.
+
+Railway free plan ......................................... $1 CREDIT EVERY MONTH - NOT ENOUGH
+  * 0.5 GB per service and $1/month of usage. RAM costs $10 per GB-month, so even with
+    VISION_MODELS=off (about 200 MB) the $1 is gone in about two weeks. SMTP email is blocked too.
+
+Koyeb free .................................................... FREE FOREVER, BUT TOO SMALL
+  * One 512 MB instance (VISION_MODELS=off) that sleeps when idle, no persistent disk, asks for
+    a card.
+
+Heroku via GitHub Student Pack ........................... $13/MONTH CREDIT FOR 24 MONTHS
+  * Needs a card. The credit covers a Basic dyno ($7/month, 512 MB -> VISION_MODELS=off).
+    The 1 GB dyno is $50/month, so the AI models don't fit in the credit.
+  * Disk is wiped daily -> MongoDB Atlas + Cloudinary needed.
+
+Not free any more
+  * Fly.io: no free tier for new accounts.
+  * DigitalOcean: left the GitHub Student Pack on July 31, 2026.
+  * Hugging Face Docker Spaces: need PRO ($9/month, see section 5).
+
+
+----------------------------------------------------------------------------------------------------
+5. PAID HOSTING (AND WHAT IT COSTS TO RUN STYLESYNC)
+----------------------------------------------------------------------------------------------------
+
+A) Indian VPS - cheapest, behaves like the laptop, low latency in India (prices + GST)
+     ThinkTub        2 GB Rs 274/month     4 GB Rs 549/month
+     KuroHost        2 GB Rs 299/month     4 GB Rs 499/month
+     BigRock         2 GB Rs 289/month
+     OVHcloud Mumbai VPS-1 (4 GB or more)  Rs 420/month
+     Hostinger KVM 1 (4 GB)  Rs 599/month on a 24-month plan, renews at Rs 999/month
+     MilesWeb        4 GB Rs 549/month at first, then Rs 949/month
+   Pick 4 GB if you can. Watch for "intro price" vs renewal price, and pay monthly first to test.
+   Some providers block email ports for new accounts - ask support, or use an email API.
+
+B) International VPS with India/Asia regions - about $12/month (Rs 1,060) for 2 GB
+     AWS Lightsail (Mumbai), DigitalOcean (Bangalore), Vultr, Akamai/Linode
+   DigitalOcean, Linode and Vultr usually block email ports on new accounts until you ask.
+
+C) AWS EC2 after the free plan (Mumbai): t4g.small about $14/month all-in, t3.small about $22.
+
+D) Azure Pay As You Go: the same VM prices as section 4, about $20-25/month for 4 GB.
+
+E) Google Cloud VM: e2-small (2 GB) about $13-15/month; e2-medium (4 GB) about $27-30/month.
+
+F) Render (managed - you push to GitHub, it builds and runs)
+     Starter  512 MB   $7/month   -> VISION_MODELS=off
+     Standard 2 GB     $25/month  -> everything works
+     Pro      4 GB     $85/month
+     Disk: $0.25 per GB per month (10 GB = $2.50). Extra bandwidth $0.15/GB.
+   Paid instances can send email, and a disk means no MongoDB/Cloudinary needed.
+   StyleSync full features: about $27.50/month (Rs 2,420).
+
+G) Railway Hobby (managed)
+     $5/month subscription that includes $5 of usage, then pay for what you use:
+     RAM $10 per GB-month, CPU $20 per vCPU-month, volumes $0.15 per GB-month.
+     StyleSync (about 1 GB RAM, light CPU, 5 GB volume): about $12/month in total.
+   Email: SMTP is blocked on Free, Trial and Hobby (only Pro, from $20/month, allows it).
+   So on Hobby, sign-up codes need an HTTPS email API (Brevo/Resend) - a small code change.
+
+H) Fly.io (managed containers, card required)
+     shared-cpu-2x with 2 GB: $13.39/month (US regions; India costs a bit more)
+     Volume $0.15/GB-month, traffic out of India $0.12/GB.
+   StyleSync: about $15/month. Needs a Dockerfile (code change).
+
+I) Hugging Face Space with PRO ($9/month, Rs 790)
+     Docker Space on "CPU basic": 2 vCPU and 16 GB RAM - plenty for the models.
+     Disk is wiped on restart (MongoDB Atlas + Cloudinary needed), sleeps after 48 h idle,
+     needs a Dockerfile, and email should go through an HTTPS email API.
+
+J) Google Cloud Run - see section 11. About $0-5/month for light use if it may sleep,
+   about $50/month if kept always on.
+
+
+----------------------------------------------------------------------------------------------------
+6. EVERYTHING SIDE BY SIDE
+----------------------------------------------------------------------------------------------------
+
+Option                       AI models?   Email codes?  Free for                 Paid / after free
+---------------------------  -----------  ------------  -----------------------  ------------------
+Laptop (now)                 yes          yes (Gmail)   forever                  electricity
+Laptop + tunnel (section 3)  yes          yes           forever                  -
+AWS Free plan t4g/t3.small   yes (2 GB)   yes           6 months ($100-200)      $14-22/month
+Azure for Students 4 GB VM   yes          yes           ~4-5 months of $100      stops; PAYG $20-25
+Google Cloud trial VM        yes          yes           90 days ($300)           $13-30/month
+Google Cloud Run             yes (2 GiB)  yes           monthly allowance        ~$50 always-on
+Oracle Always Free ARM       yes (12GB)   yes           forever (if you get in)  -
+Render free                  no           no (blocked)  forever, sleeps          -
+Render Standard + disk       yes          yes           -                        $27.50/month
+Railway free / Hobby         no / yes     needs API     $1/month credit          ~$12/month
+Fly.io 2 GB                  yes          yes           -                        ~$15/month
+Koyeb free                   no           -             forever, sleeps          usage-based
+Heroku (student pack)        no           yes           24 months x $13          $7/month Basic
+Hugging Face PRO Space       yes (16GB)   needs API     -                        $9/month
+Indian VPS 4 GB              yes          yes*          -                        Rs 420-600 + GST
+Lightsail / DO / Vultr 2 GB  yes          yes*          -                        $12/month
+
+"AI models" = the clothing-recognition models (VISION_MODELS on). "needs API" = email must go
+through an HTTPS email API (code change). * = may need a support ticket to open email ports.
+
+
+----------------------------------------------------------------------------------------------------
+7. THE OTHER SERVICES
+----------------------------------------------------------------------------------------------------
+
+DATABASE - only needed when the host wipes its disk
+  * Not needed on: laptop, any VM/VPS, Render with a disk, Railway/Fly with a volume. StyleSync
+    keeps everything in server/data/stylesync-db.json. That is fine for a small group (hundreds of
+    users); for thousands of users switch to MongoDB.
+  * MongoDB Atlas M0: free forever, 512 MB. Idle clusters can be paused; no automatic backups.
+  * Atlas Flex: $8-30/month (5 GB, backups). Dedicated M10: from about $60/month.
+  * GitHub Student Pack: $50 of Atlas credit (needs a card or PayPal on Atlas; redeem within
+    90 days of generating the code).
+  * Setup: create a cluster -> Database Access (user + password) -> Network Access (your server's
+    IP, or 0.0.0.0/0) -> Connect -> Drivers -> put the string in MONGODB_URI.
+
+PHOTOS - only needed when the host wipes its disk
+  * Cloudinary free: 25 credits/month (1 credit = 1 GB stored, 1 GB delivered or 1,000
+    transformations). Enough for a small user base. Set CLOUDINARY_CLOUD_NAME / _API_KEY / _API_SECRET.
+  * Otherwise photos stay in server/uploads on the server's disk.
+
+EMAIL (sign-up and "Forgot password" codes)
+  Provider        Free limit                 Needs own domain?  Works where SMTP is blocked?
+  Gmail SMTP      ~500 emails/day            no                 no
+  Brevo           300/day forever            no (yes is better) yes, has an HTTPS API
+  Resend          100/day, 3,000/month       yes                yes, HTTPS API
+  Mailjet         200/day (branded footer)   no (yes is better) yes
+  SMTP2GO         1,000/month                yes                yes (also port 2525)
+  Mailgun         100/day                    yes                yes
+  Amazon SES      $0.10 per 1,000 emails     yes                yes (start in "sandbox")
+  SendGrid        trial only now             -                  -
+
+  Which to use:
+  * To start, or for a demo: Gmail SMTP - but from a NEW Gmail made just for StyleSync,
+    not your personal account. An App password gives full
+    access to that mailbox, so if server/.env ever leaks, only the throwaway account is exposed.
+    It also keeps your personal address out of every sign-up email and keeps spam reports
+    away from your main account. 500/day is far more than you need.
+  * For real production: buy a domain and use Brevo (or Resend) with SPF, DKIM and DMARC
+    records added to the domain. Emails come from codes@yourdomain, land in inboxes more
+    reliably, and work on hosts that block SMTP. Brevo also offers SMTP, so on a VPS it is just
+    new SMTP_* values - no code change.
+
+GOOGLE SIGN-IN (production)
+  1. console.cloud.google.com -> Google Auth Platform (formerly "OAuth consent screen") ->
+     Branding: app name, support email, your domain under "Authorised domains", links to a
+     privacy policy and terms page.
+  2. Audience -> Publish app, so the status changes from "Testing" to "In production". While in
+     Testing, only the test users you list can sign in. StyleSync only asks for name, email and
+     profile picture (non-sensitive), so Google's verification review isn't needed (adding a
+     logo triggers a brand check).
+  3. Clients -> your Web client -> Authorised JavaScript origins: add https://yourdomain
+     (no trailing slash). Keep http://localhost:43117 and http://localhost:43118 for development.
+     Google refuses http:// Wi-Fi addresses like http://192.168.x.x.
+  4. Put the same client ID in GOOGLE_CLIENT_ID on the server. The Android app signs in through
+     https://yourdomain/app/google, so nothing extra is needed for the app.
+  Cost: free.
+
+GEMINI (optional AI extras)
+  * Text (stylist write-ups, smarter tagging): free tier on gemini-3.6-flash, moving on to other
+    Gemini models when one is busy or retired. On the free tier Google may use the data to improve its products.
+  * Images (try-on photos, hairstyle on your selfie): need billing on the key. Roughly $0.03-0.04
+    (Rs 3) per generated image with the Flash Lite Image model.
+  * Online: put the key only in the server's environment, set a monthly budget alert in Google
+    Cloud Billing, and restrict the key to the "Generative Language API".
+
+DOMAIN
+  * Free for 1 year with the GitHub Student Pack: a .me (Namecheap) or .tech domain. Renewal
+    after a year costs more - set a reminder or switch.
+  * Free subdomain forever: DuckDNS (yourname.duckdns.org) works with a VM/VPS + Caddy.
+  * Buying: a .in or .com is roughly Rs 600-1,200 for the first year.
+  * Managed hosts (Render, Railway, Fly, Cloud Run) already give you a free https address
+    (e.g. stylesync.onrender.com). A custom domain is optional there.
+
+HTTPS
+  * Managed hosts: automatic.
+  * VM/VPS: Caddy gets and renews free Let's Encrypt certificates automatically (section 9).
+
+UPTIME ALERTS
+  * UptimeRobot free: checks https://yourdomain/api/status every 5 minutes and emails you when
+    it is down.
+
+
+----------------------------------------------------------------------------------------------------
+8. RECOMMENDED PLANS BY BUDGET
+----------------------------------------------------------------------------------------------------
+
+Plan 1 - Rs 0, for a demo
+  Laptop + Tailscale Funnel (stable https address), Gmail SMTP from a dedicated Gmail.
+  Only works while the laptop is on.
+
+Plan 2 - Rs 0, no card, online 24x7 for about six months
+  AWS Free plan t4g.small (or Azure for Students 4 GB VM) + Caddy + a DuckDNS or student-pack
+  domain + Gmail SMTP. Same files as the laptop; no MongoDB or Cloudinary. Follow section 9.
+
+Plan 3 - Rs 0 forever, if Oracle lets you in
+  Oracle Always Free ARM VM, same setup as Plan 2.
+
+Plan 4 - about Rs 500-700/month, long-term
+  Indian 4 GB VPS + Caddy + your own domain + Brevo with your domain. Follow section 9.
+  Yearly: VPS ~Rs 6,000-7,000 with GST + domain ~Rs 1,000 + Play Store one-time $25 (~Rs 2,200).
+
+Plan 5 - about $12-28/month, no server to look after
+  Railway Hobby (~$12, needs the email-API change) or Render Standard + disk ($27.50).
+  Follow section 10.
+
+
+----------------------------------------------------------------------------------------------------
+9. STEP BY STEP: ANY LINUX VM OR VPS
+----------------------------------------------------------------------------------------------------
+
+Works the same on AWS EC2/Lightsail, Azure VM, Oracle, Google Compute Engine and any VPS.
+
+ 1. Create the machine: Ubuntu 24.04, 2-4 GB RAM, 20-30 GB disk. Download the SSH key.
+ 2. Open ports 22 (SSH), 80 and 443 in the provider's firewall (AWS "Security group", Azure
+    "Network security group", Oracle "Security list", Google "Firewall rules").
+    Oracle only - also run on the VM:
+      sudo iptables -I INPUT 6 -p tcp --dport 80 -j ACCEPT
+      sudo iptables -I INPUT 6 -p tcp --dport 443 -j ACCEPT
+      sudo netfilter-persistent save
+ 3. Give it a fixed public IP (AWS "Elastic IP", Azure "Static" IP, Oracle "Reserved" IP).
+ 4. Point your domain at that IP: an A record for stylesync.yourdomain -> the IP
+    (or set the IP on duckdns.org).
+ 5. Connect:  ssh -i your-key.pem ubuntu@THE_IP      (Azure/Oracle user names may differ)
+ 6. On 2 GB machines add swap so installing and building don't run out of memory:
+      sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+      sudo mkswap /swapfile && sudo swapon /swapfile
+      echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+ 7. Install Node.js 22 and git:
+      curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+      sudo apt-get install -y nodejs git
+ 8. Get StyleSync and build it:
+      git clone https://github.com/YOUR-NAME/YOUR-REPO.git stylesync
+      cd stylesync
+      npm run setup
+      npm run build
+ 9. Settings: cp server/.env.example server/.env  then  nano server/.env  and set at least
+      JWT_SECRET=<long random text>           (e.g. from: openssl rand -hex 32)
+      SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / MAIL_FROM
+      GOOGLE_CLIENT_ID=...                    (with https://stylesync.yourdomain as an origin)
+      GEMINI_API_KEY=...                      (optional)
+    To move your laptop's accounts and wardrobe over, copy the laptop's server/data and
+    server/uploads folders to the same places (e.g. with scp or WinSCP) before starting.
+10. Keep it running after crashes and reboots:
+      sudo npm install -g pm2
+      pm2 start npm --name stylesync -- start
+      pm2 save
+      pm2 startup        (then run the command it prints)
+    Logs: pm2 logs stylesync      Restart: pm2 restart stylesync
+11. HTTPS with Caddy:
+      sudo apt-get install -y caddy
+      sudo nano /etc/caddy/Caddyfile      and replace everything with:
+          stylesync.yourdomain {
+              reverse_proxy localhost:43118
+          }
+      sudo systemctl reload caddy
+    Open https://stylesync.yourdomain - the certificate is issued within a minute.
+    Port 43118 does not need to be open to the internet; Caddy forwards to it.
+12. Updating later:
+      cd ~/stylesync && git pull && npm run setup && npm run build && pm2 restart stylesync
+13. Backups (nightly at 3 am, keeps 14 days):
+      crontab -e     and add:
+      0 3 * * * tar czf ~/backup-$(date +\%F).tgz --exclude=data/models -C ~/stylesync/server data uploads && find ~ -maxdepth 1 -name 'backup-*.tgz' -mtime +14 -delete
+    Copy them off the machine now and then (scp, or rclone to Google Drive).
+
+
+----------------------------------------------------------------------------------------------------
+10. STEP BY STEP: RENDER OR RAILWAY (NO SERVER TO MANAGE)
+----------------------------------------------------------------------------------------------------
+
+Render (Standard instance for the AI models, Starter for VISION_MODELS=off)
+  1. Push the project to GitHub. Render -> New -> Web Service -> pick the repository.
+  2. Runtime Node. Build command:  npm run setup && npm run build    Start command:  npm start
+  3. Instance type: Standard (2 GB). Add a Disk: mount path /var/data, 10 GB.
+  4. Environment:
+       NODE_VERSION=22
+       JWT_SECRET=<long random text>
+       DATA_DIR=/var/data/data
+       UPLOADS_DIR=/var/data/uploads
+       SMTP_* and MAIL_FROM, GOOGLE_CLIENT_ID, GEMINI_API_KEY (optional)
+     With the disk, MongoDB and Cloudinary aren't needed.
+  5. Deploy, then add https://your-app.onrender.com to Google's authorised origins.
+
+Railway (Hobby)
+  1. New Project -> Deploy from GitHub repo. Under Settings -> Build, set the build command to
+     npm run setup && npm run build   and the start command to   npm start
+     (the default install only covers the top folder, not the client and server packages).
+  2. Add a Volume mounted at /data. Variables: JWT_SECRET, DATA_DIR=/data/data,
+     UPLOADS_DIR=/data/uploads, GOOGLE_CLIENT_ID, GEMINI_API_KEY.
+  3. Settings -> Networking -> Generate Domain for an https address.
+  4. Email: Hobby blocks SMTP. Until the email-API change is made (section 13), set
+     EMAIL_VERIFICATION=off or upgrade to Pro.
+
+
+----------------------------------------------------------------------------------------------------
+11. STEP BY STEP: GOOGLE CLOUD RUN
+----------------------------------------------------------------------------------------------------
+
+Cloud Run runs a container only while requests come in, so light use stays inside the monthly
+free allowance: 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests (about 50 hours
+of busy time at 1 vCPU / 2 GiB). Kept always on (min instances 1) it costs about $50/month.
+
+  * Needs: a Dockerfile (code change), MongoDB Atlas + Cloudinary (the disk is wiped),
+    JWT_SECRET, and the AI models baked into the image so they aren't downloaded on every start.
+  * Settings: 1 vCPU, 2 GiB memory, min instances 0, max instances 1-2, request-based billing.
+  * Deploy (one line, from Cloud Shell in the project folder):
+      gcloud run deploy stylesync --source . --region asia-south1 --memory 2Gi --max-instances 2 --allow-unauthenticated
+  * The first visit after it sleeps takes about 10-30 seconds; the first photo upload after a
+    cold start is slower while the models load.
+  * Image storage: Artifact Registry gives 0.5 GB free, then $0.10/GB-month (a few cents here).
+  * Protect your card: create a budget in Billing with a spend cap that pauses the service
+    (section 14).
+
+
+----------------------------------------------------------------------------------------------------
+12. PRODUCTION CHECKLIST
+----------------------------------------------------------------------------------------------------
+
+Must do before sharing publicly
+  [ ] JWT_SECRET set to a long random value (without it, hosts that wipe the disk log
+      everyone out on each restart).
+  [ ] https address working; Google origins updated; consent screen "In production".
+  [ ] Real email delivery configured, EMAIL_VERIFICATION not "off".
+  [ ] Backups running (section 9 step 13, or Atlas Flex backups / mongodump).
+  [ ] Uptime alert on https://yourdomain/api/status.
+
+Security improvements to add in code before a real public launch (not done yet)
+  [ ] Rate limiting on login, sign-up and code requests (per IP), e.g. express-rate-limit.
+      Today each code allows 5 wrong tries and a 30-second resend wait, but there is no
+      per-IP limit.
+  [ ] Security headers (helmet) and CORS limited to your domain + the Android app
+      (today the API allows any origin, which is convenient on the laptop).
+  [ ] Android build that connects to your server automatically (no server-address screen):
+        Mac/Linux:           VITE_API_ORIGIN=https://stylesync.yourdomain npm run android
+        Windows PowerShell:  $env:VITE_API_ORIGIN="https://stylesync.yourdomain"; npm run android
+      For the public release also turn off cleartext http (usesCleartextTraffic in
+      AndroidManifest.xml and allowMixedContent in capacitor.config.json).
+
+Privacy and legal (you store faces, selfies and emails)
+  [ ] A privacy policy page and terms page (Google's consent screen and the Play Store both
+      ask for a link). Say what is stored, why, where, and how to delete it.
+  [ ] A "Delete my account and data" button (Google Play requires in-app account deletion for
+      apps that create accounts; India's DPDP Act also expects it). Not built yet.
+  [ ] If Gemini is on the free tier, mention that photos sent for AI tagging may be used by
+      Google; use a billed key to avoid that.
+
+Android app distribution
+  * Free: share the APK file directly; users allow "Install unknown apps".
+  * Google Play: one-time $25 (Rs 2,200) developer fee, ID verification, a release-signed AAB
+    (keep the keystore safe forever), privacy policy, Data safety form, account deletion. New
+    personal developer accounts must run a closed test with at least 12 testers for 14 days
+    before going public.
+
+
+----------------------------------------------------------------------------------------------------
+13. WHICH OPTIONS NEED CODE CHANGES
+----------------------------------------------------------------------------------------------------
+
+No code changes      Laptop + tunnel, any VM/VPS (AWS, Azure, Oracle, Google VM, Indian VPS),
+                     Render paid with a disk, Railway with a volume (except email, see below).
+
+One line             Heroku - add "heroku-postbuild": "npm run setup && npm run build" to the
+                     top-level package.json, plus Atlas + Cloudinary settings.
+
+Small change:        Render free, Railway Hobby, Hugging Face - send codes through an HTTPS
+email API            email API (Brevo or Resend) instead of SMTP. About one file
+                     (server/src/lib/mail.js) plus a BREVO_API_KEY / RESEND_API_KEY setting.
+
+Small change:        Google Cloud Run, Fly.io, Hugging Face - add a Dockerfile that installs,
+Dockerfile           builds and pre-downloads the AI models.
+
+Before a public      Rate limiting, helmet, CORS allow-list, delete-account, privacy page,
+launch               release-signed Android build (section 12).
+
+
+----------------------------------------------------------------------------------------------------
+14. MONEY SAFETY: CARDS, AUTO-DEBIT AND SPENDING LIMITS
+----------------------------------------------------------------------------------------------------
+
+* No card at all: AWS Free plan (usually), Azure for Students. Both simply stop when the free
+  credit or time ends - they can't charge you.
+* Card but no charge unless you upgrade: Google Cloud free trial, Oracle Always Free.
+* Card that is charged automatically every month: Google Cloud after upgrading, AWS Paid plan,
+  Azure Pay As You Go, Render, Railway, Fly.io, Heroku beyond the credit, Hugging Face PRO.
+  In India, recurring card charges go through an RBI e-mandate: up to Rs 15,000 per transaction
+  is debited without an OTP; above that your bank asks for approval.
+* Always set a budget alert at Rs 500 or so. On Google Cloud you can also set a budget with a
+  spend cap that pauses Cloud Run. Railway has a hard usage limit setting; set it to $15.
+* Use a card or UPI-linked virtual card with a low limit if your bank offers one.
+* After the demo, delete what you created (VM, disk, static IP) - a stopped VM's disk and IP
+  still cost money on AWS, Azure and Google.
